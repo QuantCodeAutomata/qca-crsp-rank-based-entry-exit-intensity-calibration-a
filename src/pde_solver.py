@@ -77,6 +77,7 @@ def solve_pde_constant_coeff(
     n_months: int = 1200,
     dt: float = 0.1,
     n_points: int = 2000,
+    snapshot_months: list[int] | None = None,
 ) -> dict:
     """Solve the traveling-wave PDE with constant diffusion/advection.
 
@@ -103,11 +104,14 @@ def solve_pde_constant_coeff(
         Time step in months.
     n_points : int
         Number of spatial grid points.
+    snapshot_months : list of int, optional
+        Months at which to save a copy of w.  When provided, each
+        requested month is stored in the returned ``w_snapshots`` dict.
 
     Returns
     -------
     dict
-        Keys: y_grid, w_900, w_1200, population_history.
+        Keys: y_grid, w_900, w_1200, population_history, w_snapshots.
     """
     y_min = float(y_init.min()) - 6.0 * sigma * np.sqrt(n_months)
     y_max = float(y_init.max()) + 6.0 * sigma * np.sqrt(n_months)
@@ -132,12 +136,14 @@ def solve_pde_constant_coeff(
     n = n_points
     n_steps = int(round(n_months / dt))
 
-    w_900 = None
-    w_1200 = None
     population_history = []
 
-    target_900 = int(round(900 / dt))
-    target_1200 = int(round(1200 / dt))
+    # Pre-compute snapshot steps
+    snapshot_steps = {}
+    if snapshot_months is not None:
+        for sm in snapshot_months:
+            snapshot_steps[int(round(sm / dt))] = sm
+    w_snapshots: dict[int, np.ndarray] = {}
 
     for step in range(n_steps):
         # Explicit reaction term at current w
@@ -172,21 +178,20 @@ def solve_pde_constant_coeff(
         t_now = (step + 1) * dt
         population_history.append(float(t_now))
 
-        if step + 1 == target_900:
-            w_900 = w.copy()
-        if step + 1 == target_1200:
-            w_1200 = w.copy()
+        if step + 1 in snapshot_steps:
+            req_month = snapshot_steps[step + 1]
+            w_snapshots[req_month] = w.copy()
 
-    if w_900 is None:
-        w_900 = w.copy()
-    if w_1200 is None:
-        w_1200 = w.copy()
+    w_final = w.copy()
+    w_900 = w_snapshots.get(900, w_final)
+    w_1200 = w_snapshots.get(1200, w_final)
 
     return {
         "y_grid": y_grid,
         "w_900": w_900,
         "w_1200": w_1200,
         "population_history": np.array(population_history),
+        "w_snapshots": w_snapshots,
     }
 
 
@@ -199,6 +204,7 @@ def solve_pde_rank_dependent(
     n_months: int = 1200,
     dt: float = 0.1,
     n_points: int = 2000,
+    snapshot_months: list[int] | None = None,
 ) -> dict:
     """Solve the traveling-wave PDE with rank-dependent coefficients.
 
@@ -225,11 +231,14 @@ def solve_pde_rank_dependent(
         Time step in months.
     n_points : int
         Spatial grid points.
+    snapshot_months : list of int, optional
+        Months at which to save a copy of w.  When provided, each
+        requested month is stored in the returned ``w_snapshots`` dict.
 
     Returns
     -------
     dict
-        Keys: y_grid, w_900, w_1200, population_history.
+        Keys: y_grid, w_900, w_1200, population_history, w_snapshots.
     """
     # Use a representative constant sigma for domain sizing
     q_repr = np.linspace(0.01, 0.99, 200)
@@ -248,12 +257,14 @@ def solve_pde_rank_dependent(
     n = n_points
     n_steps = int(round(n_months / dt))
 
-    w_900 = None
-    w_1200 = None
     population_history = []
 
-    target_900 = int(round(900 / dt))
-    target_1200 = int(round(1200 / dt))
+    # Pre-compute snapshot steps
+    snapshot_steps = {}
+    if snapshot_months is not None:
+        for sm in snapshot_months:
+            snapshot_steps[int(round(sm / dt))] = sm
+    w_snapshots: dict[int, np.ndarray] = {}
 
     for step in range(n_steps):
         w_clipped = np.clip(w, 0.0, 1.0)
@@ -264,13 +275,12 @@ def solve_pde_rank_dependent(
         reaction = tilde_f_func(w_clipped) * dt
 
         # Conservative diffusion flux: D_{i+1/2} = (A′(w_i)+A′(w_{i+1}))/2
-        D_right = 0.5 * (sig2_half[:-1] + sig2_half[1:])   # shape (n-1,)
-        D_left  = np.concatenate([[D_right[0]], D_right[:-1]])  # shape (n,)
-        D_right_full = np.concatenate([D_right, [D_right[-1]]])
+        # D_right[j] = face diffusivity between node j and j+1, shape (n-1,)
+        D_right = 0.5 * (sig2_half[:-1] + sig2_half[1:])
 
-        # Interior diffusion coefficients
-        a_lower = D_left[1:-1]  / dy**2
-        a_upper = D_right_full[1:-1] / dy**2
+        # Interior nodes i = 1 .. n-2: left face = D_right[i-1], right face = D_right[i]
+        a_lower = D_right[:-1] / dy**2   # shape (n-2,)
+        a_upper = D_right[1:]  / dy**2   # shape (n-2,)
         a_main  = a_lower + a_upper
 
         # Centred advection
@@ -300,21 +310,20 @@ def solve_pde_rank_dependent(
         t_now = (step + 1) * dt
         population_history.append(float(t_now))
 
-        if step + 1 == target_900:
-            w_900 = w.copy()
-        if step + 1 == target_1200:
-            w_1200 = w.copy()
+        if step + 1 in snapshot_steps:
+            req_month = snapshot_steps[step + 1]
+            w_snapshots[req_month] = w.copy()
 
-    if w_900 is None:
-        w_900 = w.copy()
-    if w_1200 is None:
-        w_1200 = w.copy()
+    w_final = w.copy()
+    w_900 = w_snapshots.get(900, w_final)
+    w_1200 = w_snapshots.get(1200, w_final)
 
     return {
         "y_grid": y_grid,
         "w_900": w_900,
         "w_1200": w_1200,
         "population_history": np.array(population_history),
+        "w_snapshots": w_snapshots,
     }
 
 
@@ -327,14 +336,15 @@ def compute_profile_drift(
 
     Both profiles are recentered at their medians before computing the
     sup-norm difference.  A small value indicates the wave has converged
-    to a traveling profile.
+    to a traveling profile.  The two inputs can be profiles at any two
+    different times, not only t=900 and t=1200.
 
     Parameters
     ----------
     w_900 : np.ndarray
-        CDF profile at t = 900 months.
+        CDF profile at the earlier time (e.g. t = 900 months).
     w_1200 : np.ndarray
-        CDF profile at t = 1200 months.
+        CDF profile at the later time (e.g. t = 1200 months).
     y_grid : np.ndarray
         Shared spatial grid.
 
